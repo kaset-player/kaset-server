@@ -1,0 +1,26 @@
+/bin/
+/Music/
+/downloads/
+cookies.txt
+config.toml
+library.db
+library.db-*
+*.7z
+*.webm
+
+# Build and release artifacts
+/packaging/*.tar.gz
+/packaging/*.tar.gz.*
+/packaging/*.pkg.tar.*
+/packaging/*.zip
+/packaging/*.zip.*
+/packaging/*.iso
+/packaging/*.exe
+/packaging/*.sha256
+/packaging/src/
+/packaging/pkg/
+/packaging/server/*.tar.gz
+/packaging/server/*.tar.gz.*
+/packaging/server/*.pkg.tar.*
+/packaging/server/src/
+/packaging/server/pkg/
