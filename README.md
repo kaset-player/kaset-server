@@ -1,5 +1,7 @@
 # kaset-server
 
+`kaset-server --version` ile kurulu sürümü görebilirsin.
+
 Kaset istemcileri için senkron oynatma ve oda sohbeti sunucusu.
 
 ## Kurulum
