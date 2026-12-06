@@ -6,7 +6,9 @@ Kaset istemcileri için senkron oynatma ve oda sohbeti sunucusu.
 
 ## Kurulum
 
-`make build` komutuyla derle. `make install PREFIX="$HOME/.local"` ile kullanıcı hesabına kurabilir veya sistem kurulumu için `sudo make install` kullanabilirsin.
+Paketleri [Releases](https://github.com/kaset-player/kaset-server/releases) sayfasındaki **Assets** bölümünden indir.
+
+Linux arşivini aç. Kaynaktan kuruyorsan önce `make build` çalıştır. `make install PREFIX="$HOME/.local"` ile kullanıcı hesabına kurabilir veya sistem kurulumu için `sudo make install` kullanabilirsin.
 
 ```sh
 kaset-server --listen 127.0.0.1:8090 --public-url https://oda.example.net
