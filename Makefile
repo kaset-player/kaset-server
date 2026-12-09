@@ -1,7 +1,7 @@
 .PHONY: build run test test-int lint fmt install dist-linux
 PREFIX ?= /usr/local
 BINDIR ?= $(PREFIX)/bin
-RELEASE ?= 0.2.0
+RELEASE ?= 0.2.1
 
 build:
 	go build -ldflags="-X github.com/kaset-player/kaset-server/internal/version.Number=$(RELEASE)" -o bin/kaset-server ./cmd/kaset-server
