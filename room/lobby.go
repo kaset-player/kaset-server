@@ -35,6 +35,7 @@ type membership struct {
 	id, username  string
 	clientID      uuid.UUID
 	seen          time.Time
+	readyGate     bool
 }
 
 type blockedMember struct {
@@ -56,9 +57,62 @@ type lobbyRoom struct {
 }
 
 func (r *lobbyRoom) expire(now time.Time) {
+	before := len(r.members)
 	r.members = slices.DeleteFunc(r.members, func(m membership) bool { return now.Sub(m.seen) > memberTTL })
 	if len(r.members) == 0 {
 		r.chat = nil
+		return
+	}
+	if len(r.members) != before && r.timeline != nil {
+		if timedOut := r.timeline.syncMembers(now, r.capableMembers()); len(timedOut) > 0 {
+			r.noteGateTimeout(timedOut, now)
+		}
+	}
+}
+
+func (r *lobbyRoom) capableMembers() []string {
+	var ids []string
+	for _, m := range r.members {
+		if m.readyGate {
+			ids = append(ids, m.id)
+		}
+	}
+	return ids
+}
+
+func (r *lobbyRoom) noteGateTimeout(unreadyIDs []string, now time.Time) {
+	if len(unreadyIDs) == 0 {
+		return
+	}
+	var names []string
+	for _, id := range unreadyIDs {
+		for _, m := range r.members {
+			if m.id == id {
+				names = append(names, m.username)
+				break
+			}
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	var label string
+	if len(names) > 3 {
+		label = fmt.Sprintf("%s ve %d kişi", strings.Join(names[:3], ", "), len(names)-3)
+	} else {
+		label = strings.Join(names, ", ")
+	}
+	r.appendSystemChat(label+" hazır değildi, yetişiyor.", now)
+}
+
+func (r *lobbyRoom) appendSystemChat(text string, now time.Time) {
+	r.chatSequence++
+	message := ChatMessage{ID: r.chatSequence, Username: "Kaset", SentAt: now.UTC(), Text: text}
+	if len(r.chat) == chatHistoryLimit {
+		copy(r.chat, r.chat[1:])
+		r.chat[len(r.chat)-1] = message
+	} else {
+		r.chat = append(r.chat, message)
 	}
 }
 
@@ -260,7 +314,7 @@ func (l *Lobby) create(w http.ResponseWriter, req *http.Request, source string, 
 		hash:     hash,
 		timeline: &Room{state: timelineState{State: State{Paused: true, Revision: 1}}, updated: now},
 	}
-	credential, code := l.addRoom(entry, source, username, clientID, now)
+	credential, code := l.addRoom(entry, source, username, clientID, req.Header.Get(readyGateHeader) == "1", now)
 	if code != http.StatusOK {
 		http.Error(w, "oda adı kullanılıyor veya oda sınırına ulaşıldı", code)
 		return
@@ -268,7 +322,7 @@ func (l *Lobby) create(w http.ResponseWriter, req *http.Request, source string, 
 	writeJSON(w, credential)
 }
 
-func (l *Lobby) addRoom(entry *lobbyRoom, source, username string, clientID uuid.UUID, now time.Time) (admission, int) {
+func (l *Lobby) addRoom(entry *lobbyRoom, source, username string, clientID uuid.UUID, readyGate bool, now time.Time) (admission, int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.prune(now)
@@ -291,7 +345,7 @@ func (l *Lobby) addRoom(entry *lobbyRoom, source, username string, clientID uuid
 		return admission{}, http.StatusTooManyRequests
 	}
 	entry.creatorSource, entry.creatorID = source, clientID
-	credential := entry.addMember(source, username, clientID, now)
+	credential := entry.addMember(source, username, clientID, readyGate, now)
 	l.rooms = append(l.rooms, entry)
 	return credential, http.StatusOK
 }
@@ -301,9 +355,9 @@ type admission struct {
 	Token string `json:"token"`
 }
 
-func (r *lobbyRoom) addMember(source, username string, clientID uuid.UUID, now time.Time) admission {
+func (r *lobbyRoom) addMember(source, username string, clientID uuid.UUID, readyGate bool, now time.Time) admission {
 	token := secret()
-	r.members = append(r.members, membership{token: token, source: source, id: secret(), username: username, clientID: clientID, seen: now})
+	r.members = append(r.members, membership{token: token, source: source, id: secret(), username: username, clientID: clientID, seen: now, readyGate: readyGate})
 	return admission{ID: r.info.ID, Token: token}
 }
 
@@ -393,7 +447,7 @@ func (l *Lobby) join(w http.ResponseWriter, req *http.Request, r *lobbyRoom, sou
 		if sourceMembers >= 12 {
 			code = http.StatusTooManyRequests
 		} else {
-			entry = r.addMember(source, username, clientID, time.Now())
+			entry = r.addMember(source, username, clientID, req.Header.Get(readyGateHeader) == "1", time.Now())
 		}
 	}
 	r.mu.Unlock()
@@ -439,14 +493,22 @@ func (l *Lobby) member(w http.ResponseWriter, req *http.Request, r *lobbyRoom, n
 		r.members = slices.Delete(r.members, member, member+1)
 		if len(r.members) == 0 {
 			r.chat = nil
+		} else if timedOut := r.timeline.syncMembers(now, r.capableMembers()); len(timedOut) > 0 {
+			r.noteGateTimeout(timedOut, now)
 		}
 		r.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	r.members[member].seen = now
+	if req.Header.Get(readyGateHeader) == "1" {
+		r.members[member].readyGate = true
+	}
 	owner := member == 0
+	memberID := r.members[member].id
+	capable := r.capableMembers()
 	var state State
+	var timedOut []string
 	var code int
 	var message string
 	switch {
@@ -456,15 +518,24 @@ func (l *Lobby) member(w http.ResponseWriter, req *http.Request, r *lobbyRoom, n
 			w.Header().Set("Retry-After", "10")
 		}
 		if code == http.StatusOK {
-			state, code, message = r.timeline.memberState(http.MethodGet, Command{}, owner, owner || r.info.Everyone, owner || r.info.EveryoneControls)
+			state, timedOut, code, message = r.timeline.memberStateWith(http.MethodGet, Command{}, owner, owner || r.info.Everyone, owner || r.info.EveryoneControls, memberID, capable)
 		}
 	case req.Method == http.MethodPost && cmd.Action == "kick":
 		code, message = r.kick(owner, cmd.MemberID)
 		if code == http.StatusOK {
-			state, code, message = r.timeline.memberState(http.MethodGet, Command{}, owner, owner || r.info.Everyone, owner || r.info.EveryoneControls)
+			capable = r.capableMembers()
+			if extra := r.timeline.syncMembers(now, capable); len(extra) > 0 {
+				timedOut = append(timedOut, extra...)
+			}
+			var extra []string
+			state, extra, code, message = r.timeline.memberStateWith(http.MethodGet, Command{}, owner, owner || r.info.Everyone, owner || r.info.EveryoneControls, memberID, capable)
+			timedOut = append(timedOut, extra...)
 		}
 	default:
-		state, code, message = r.timeline.memberState(req.Method, cmd, owner, owner || r.info.Everyone, owner || r.info.EveryoneControls)
+		state, timedOut, code, message = r.timeline.memberStateWith(req.Method, cmd, owner, owner || r.info.Everyone, owner || r.info.EveryoneControls, memberID, capable)
+	}
+	if len(timedOut) > 0 {
+		r.noteGateTimeout(timedOut, now)
 	}
 	if code == http.StatusOK {
 		state.ChatVersion = chatVersion
