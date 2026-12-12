@@ -3,12 +3,14 @@ package room
 import "github.com/kaset-player/kaset-protocol"
 
 const (
-	Endpoint            = protocol.Endpoint
-	LobbyEndpoint       = protocol.LobbyEndpoint
-	QueueLimit          = protocol.QueueLimit
-	chatVersion         = protocol.ChatVersion
-	externalMediaHeader = protocol.ExternalMediaHeader
-	readyGateHeader     = protocol.ReadyGateHeader
+	Endpoint               = protocol.Endpoint
+	LobbyEndpoint          = protocol.LobbyEndpoint
+	QueueLimit             = protocol.QueueLimit
+	chatVersion            = protocol.ChatVersion
+	externalMediaHeader    = protocol.ExternalMediaHeader
+	readyGateHeader        = protocol.ReadyGateHeader
+	clientVersionHeader    = protocol.ClientVersionHeader
+	reservedSystemUsername = protocol.ReservedSystemUsername
 )
 
 type (

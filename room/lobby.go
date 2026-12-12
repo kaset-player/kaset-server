@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"net"
 	"net/http"
@@ -13,8 +14,10 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
+	protocol "github.com/kaset-player/kaset-protocol"
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/text/unicode/norm"
 )
@@ -44,16 +47,17 @@ type blockedMember struct {
 }
 
 type lobbyRoom struct {
-	creatorID     uuid.UUID
-	creatorSource string
-	blocked       []blockedMember
-	mu            sync.Mutex
-	info          Listing
-	hash          []byte
-	timeline      *Room
-	members       []membership
-	chat          []ChatMessage
-	chatSequence  uint64
+	creatorID       uuid.UUID
+	creatorSource   string
+	blocked         []blockedMember
+	mu              sync.Mutex
+	info            Listing
+	hash            []byte
+	timeline        *Room
+	members         []membership
+	chat            []ChatMessage
+	chatSequence    uint64
+	warnedOldClient bool
 }
 
 func (r *lobbyRoom) expire(now time.Time) {
@@ -107,7 +111,7 @@ func (r *lobbyRoom) noteGateTimeout(unreadyIDs []string, now time.Time) {
 
 func (r *lobbyRoom) appendSystemChat(text string, now time.Time) {
 	r.chatSequence++
-	message := ChatMessage{ID: r.chatSequence, Username: "Kaset", SentAt: now.UTC(), Text: text}
+	message := ChatMessage{ID: r.chatSequence, Username: reservedSystemUsername, SentAt: now.UTC(), Text: text, System: true}
 	if len(r.chat) == chatHistoryLimit {
 		copy(r.chat, r.chat[1:])
 		r.chat[len(r.chat)-1] = message
@@ -123,15 +127,66 @@ type rateCounter struct {
 
 // Lobby keeps rooms and membership order for the life of the server.
 type Lobby struct {
-	inFlight    chan struct{}
-	mu          sync.Mutex
-	rateMu      sync.Mutex
-	rooms       []*lobbyRoom
-	rates       map[string]rateCounter
-	nextSweep   time.Time
-	creationKey string
-	trustProxy  bool
-	kdf         chan struct{}
+	inFlight        chan struct{}
+	mu              sync.Mutex
+	rateMu          sync.Mutex
+	rooms           []*lobbyRoom
+	rates           map[string]rateCounter
+	nextSweep       time.Time
+	creationKey     string
+	trustProxy      bool
+	warnBelowClient string
+	kdf             chan struct{}
+}
+
+// SetWarnBelowClient updates the minimum client version threshold from the server's signed manifest.
+func (l *Lobby) SetWarnBelowClient(ver string) {
+	l.mu.Lock()
+	l.warnBelowClient = strings.TrimSpace(ver)
+	l.mu.Unlock()
+}
+
+func (l *Lobby) warnBelowThreshold() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.warnBelowClient
+}
+
+// Notify posts a system message from "Sunucu" to one named room or all active rooms.
+func (l *Lobby) Notify(roomName, text string, now time.Time) int {
+	text = cleanChatText(text)
+	if text == "" || utf8.RuneCountInString(text) > chatTextLimit {
+		return 0
+	}
+	l.mu.Lock()
+	l.prune(now)
+	targets := slices.Clone(l.rooms)
+	l.mu.Unlock()
+	notified := 0
+	for _, r := range targets {
+		if roomName != "" && !strings.EqualFold(r.info.Name, roomName) {
+			continue
+		}
+		r.mu.Lock()
+		if len(r.members) > 0 {
+			r.appendSystemChat(text, now)
+			notified++
+		}
+		r.mu.Unlock()
+	}
+	return notified
+}
+
+func (l *Lobby) checkClientVersion(r *lobbyRoom, clientVer string, now time.Time) {
+	threshold := l.warnBelowThreshold()
+	if threshold == "" || !protocol.IsBelowVersion(clientVer, threshold) {
+		return
+	}
+	slog.Warn("eski Kaset istemcisi bağlandı", "client_version", clientVer, "warn_below", threshold, "room", r.info.Name)
+	if !r.warnedOldClient {
+		r.warnedOldClient = true
+		r.appendSystemChat("Bir üyenin Kaset sürümü eski. Güncellemek için: kaset update", now)
+	}
 }
 
 // NewLobby creates an empty room directory.
@@ -314,7 +369,7 @@ func (l *Lobby) create(w http.ResponseWriter, req *http.Request, source string, 
 		hash:     hash,
 		timeline: &Room{state: timelineState{State: State{Paused: true, Revision: 1}}, updated: now},
 	}
-	credential, code := l.addRoom(entry, source, username, clientID, req.Header.Get(readyGateHeader) == "1", now)
+	credential, code := l.addRoom(entry, source, username, clientID, req.Header.Get(readyGateHeader) == "1", req.Header.Get(clientVersionHeader), now)
 	if code != http.StatusOK {
 		http.Error(w, "oda adı kullanılıyor veya oda sınırına ulaşıldı", code)
 		return
@@ -322,7 +377,7 @@ func (l *Lobby) create(w http.ResponseWriter, req *http.Request, source string, 
 	writeJSON(w, credential)
 }
 
-func (l *Lobby) addRoom(entry *lobbyRoom, source, username string, clientID uuid.UUID, readyGate bool, now time.Time) (admission, int) {
+func (l *Lobby) addRoom(entry *lobbyRoom, source, username string, clientID uuid.UUID, readyGate bool, clientVer string, now time.Time) (admission, int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.prune(now)
@@ -346,6 +401,11 @@ func (l *Lobby) addRoom(entry *lobbyRoom, source, username string, clientID uuid
 	}
 	entry.creatorSource, entry.creatorID = source, clientID
 	credential := entry.addMember(source, username, clientID, readyGate, now)
+	if threshold := l.warnBelowClient; threshold != "" && protocol.IsBelowVersion(clientVer, threshold) {
+		slog.Warn("eski Kaset istemcisi oda oluşturdu", "client_version", clientVer, "warn_below", threshold, "room", entry.info.Name)
+		entry.warnedOldClient = true
+		entry.appendSystemChat("Bir üyenin Kaset sürümü eski. Güncellemek için: kaset update", now)
+	}
 	l.rooms = append(l.rooms, entry)
 	return credential, http.StatusOK
 }
@@ -448,6 +508,7 @@ func (l *Lobby) join(w http.ResponseWriter, req *http.Request, r *lobbyRoom, sou
 			code = http.StatusTooManyRequests
 		} else {
 			entry = r.addMember(source, username, clientID, req.Header.Get(readyGateHeader) == "1", time.Now())
+			l.checkClientVersion(r, req.Header.Get(clientVersionHeader), time.Now())
 		}
 	}
 	r.mu.Unlock()
@@ -584,6 +645,9 @@ func usernameKey(username string) string {
 
 func validUsername(raw string) (string, bool) {
 	name := norm.NFC.String(strings.TrimSpace(raw))
+	if usernameKey(name) == usernameKey(reservedSystemUsername) {
+		return "", false
+	}
 	return name, name != "" && len(name) <= 64 &&
 		!strings.ContainsFunc(name, func(r rune) bool {
 			return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)

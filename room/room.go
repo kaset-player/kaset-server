@@ -15,6 +15,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/kaset-player/kaset-server/internal/version"
 )
 
 // ErrUnauthorized indicates an expired or incorrect invitation.
@@ -523,6 +525,7 @@ func writeState(w http.ResponseWriter, req *http.Request, state State) {
 		}
 		state.ReadyGate = false
 	}
+	state.ServerVersion = version.Number
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(state)
 }

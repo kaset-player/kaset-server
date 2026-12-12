@@ -5,17 +5,22 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"strings"
 	"time"
+
+	protocol "github.com/kaset-player/kaset-protocol"
+	"github.com/kaset-player/kaset-server/internal/update"
+	"github.com/kaset-player/kaset-server/internal/version"
 )
 
 // Options describes the listener and the public invitation origin.
 type Options struct {
-	Listen, PublicURL, CertFile, KeyFile, CreationKeyFile string
-	TrustLocalProxy                                       bool
+	Listen, PublicURL, CertFile, KeyFile, CreationKeyFile, ControlSocket string
+	TrustLocalProxy                                                      bool
 }
 
 // Serve starts a private room until ctx ends.
@@ -61,6 +66,12 @@ func Serve(ctx context.Context, id string, options Options, announce func(string
 			return fmt.Errorf("oda oluşturma anahtarı 32 ile 128 karakter olmalı")
 		}
 	}
+	cleanupControl, err := startControlSocket(ctx, options.ControlSocket, lobby)
+	if err != nil {
+		return err
+	}
+	defer cleanupControl()
+	go watchServerUpdates(ctx, lobby)
 	mux.Handle(LobbyEndpoint, lobby)
 	mux.Handle(LobbyEndpoint+"/", lobby)
 	var guest, owner string
@@ -96,4 +107,36 @@ func Serve(ctx context.Context, id string, options Options, announce func(string
 		return nil
 	}
 	return err
+}
+
+func watchServerUpdates(ctx context.Context, lobby *Lobby) {
+	checkOnce := func() {
+		checkCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		manifest, err := update.Fetch(checkCtx, "", nil, false)
+		if err != nil {
+			return
+		}
+		if manifest.Compat.WarnBelowPeer != nil {
+			lobby.SetWarnBelowClient(*manifest.Compat.WarnBelowPeer)
+		}
+		if cmp, err := protocol.CompareVersion(manifest.Version, version.Number); err == nil && cmp > 0 {
+			slog.Warn("UYARI: yeni kaset-server sürümü mevcut",
+				"current", version.Number,
+				"latest", manifest.Version,
+				"url", "https://github.com/kaset-player/kaset-server/releases/latest",
+			)
+		}
+	}
+	checkOnce()
+	ticker := time.NewTicker(24 * time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			checkOnce()
+		}
+	}
 }

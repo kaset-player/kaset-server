@@ -222,7 +222,7 @@ func TestReadyGateLobbyThreeMembersCompatAndLeave(t *testing.T) {
 	}
 	foundNotice := false
 	for _, msg := range afterTimeout.Chat {
-		if msg.Username == "Kaset" && strings.Contains(msg.Text, "ayse") && strings.Contains(msg.Text, "hazır değildi") {
+		if msg.Username == reservedSystemUsername && msg.System && strings.Contains(msg.Text, "ayse") && strings.Contains(msg.Text, "hazır değildi") {
 			foundNotice = true
 			break
 		}
