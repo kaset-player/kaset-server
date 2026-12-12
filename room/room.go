@@ -233,11 +233,11 @@ func next(current timelineState) timelineState {
 }
 
 func playingTrack(state timelineState) Track {
-	return Track{EntryID: secret(), Video: state.Video, Source: state.Source, Title: state.Title, Artist: state.Artist, Album: state.Album, Duration: state.Duration}
+	return Track{EntryID: secret(), Video: state.Video, Source: state.Source, Local: state.Local, Title: state.Title, Artist: state.Artist, Album: state.Album, Duration: state.Duration}
 }
 
 func setTrack(state timelineState, track Track) timelineState {
-	state.Video, state.Source, state.Title, state.Artist, state.Album = track.Video, track.Source, track.Title, track.Artist, track.Album
+	state.Video, state.Source, state.Local, state.Title, state.Artist, state.Album = track.Video, track.Source, track.Local, track.Title, track.Artist, track.Album
 	state.Duration, state.Position = track.Duration, 0
 	state.Stopped = false
 	state.TrackSequence++
@@ -254,7 +254,7 @@ func validDuration(value float64) bool {
 }
 
 func validTrack(track Track) bool {
-	return validMedia(track.Video, track.Source) && validDuration(track.Duration) &&
+	return validTrackMedia(track) && validDuration(track.Duration) &&
 		len(track.Title) <= 256 && utf8.ValidString(track.Title) &&
 		len(track.Artist) <= 256 && utf8.ValidString(track.Artist) &&
 		len(track.Album) <= 256 && utf8.ValidString(track.Album) &&
@@ -515,6 +515,17 @@ func writeState(w http.ResponseWriter, req *http.Request, state State) {
 			state.PreviousVideo = ""
 		}
 		state.Queue = slices.DeleteFunc(slices.Clone(state.Queue), func(track Track) bool { return track.Source != "" })
+	}
+	if req.Header.Get(localMediaHeader) == "1" {
+		state.LocalMedia = true
+	} else {
+		if state.Local != nil {
+			state.Video, state.Source, state.Local, state.Title, state.Artist, state.Album, state.Duration = "", "", nil, "", "", "", 0
+		}
+		if !validVideoID(state.PreviousVideo) {
+			state.PreviousVideo = ""
+		}
+		state.Queue = slices.DeleteFunc(slices.Clone(state.Queue), func(track Track) bool { return track.Local != nil })
 	}
 	if req.Header.Get(readyGateHeader) == "1" {
 		state.ReadyGate = true
