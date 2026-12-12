@@ -20,7 +20,7 @@ import (
 // Options describes the listener and the public invitation origin.
 type Options struct {
 	Listen, PublicURL, CertFile, KeyFile, CreationKeyFile, ControlSocket string
-	TrustLocalProxy                                                      bool
+	TrustLocalProxy, RejectOldClients                                    bool
 }
 
 // Serve starts a private room until ctx ends.
@@ -56,6 +56,7 @@ func Serve(ctx context.Context, id string, options Options, announce func(string
 		return fmt.Errorf("yerel vekil güveni yalnızca loopback dinleyicisinde kullanılabilir")
 	}
 	lobby.trustProxy = options.TrustLocalProxy
+	lobby.SetRejectOldClients(options.RejectOldClients)
 	if options.CreationKeyFile != "" {
 		data, err := os.ReadFile(options.CreationKeyFile)
 		if err != nil {
@@ -119,6 +120,11 @@ func watchServerUpdates(ctx context.Context, lobby *Lobby) {
 		}
 		if manifest.Compat.WarnBelowPeer != nil {
 			lobby.SetWarnBelowClient(*manifest.Compat.WarnBelowPeer)
+		}
+		if manifest.Severity == "critical" && manifest.Compat.BlockBelowPeer != nil {
+			lobby.SetBlockBelowClient(*manifest.Compat.BlockBelowPeer)
+		} else {
+			lobby.SetBlockBelowClient("")
 		}
 		if cmp, err := protocol.CompareVersion(manifest.Version, version.Number); err == nil && cmp > 0 {
 			slog.Warn("UYARI: yeni kaset-server sürümü mevcut",

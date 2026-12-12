@@ -47,6 +47,7 @@ func Serve(name string) *cobra.Command {
 	serve.Flags().StringVar(&options.CreationKeyFile, "create-key-file", "", "Oda oluşturmayı anahtarla sınırla (isteğe bağlı)")
 	serve.Flags().StringVar(&options.ControlSocket, "control-socket", "", "Yerel yönetim bildirim soketi (Unix, 0600)")
 	serve.Flags().BoolVar(&options.TrustLocalProxy, "trust-local-proxy", false, "Yerel ters vekilin eklediği X-Kaset-Peer başlığına güven")
+	serve.Flags().BoolVar(&options.RejectOldClients, "reject-old-clients", false, "Kritik sürüm eşiğinin altındaki eski istemcilerin katılımını reddet")
 	serve.AddCommand(newVersionCommand(), newNotifyCommand())
 	return serve
 }

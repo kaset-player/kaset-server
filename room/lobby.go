@@ -127,16 +127,46 @@ type rateCounter struct {
 
 // Lobby keeps rooms and membership order for the life of the server.
 type Lobby struct {
-	inFlight        chan struct{}
-	mu              sync.Mutex
-	rateMu          sync.Mutex
-	rooms           []*lobbyRoom
-	rates           map[string]rateCounter
-	nextSweep       time.Time
-	creationKey     string
-	trustProxy      bool
-	warnBelowClient string
-	kdf             chan struct{}
+	inFlight         chan struct{}
+	mu               sync.Mutex
+	rateMu           sync.Mutex
+	rooms            []*lobbyRoom
+	rates            map[string]rateCounter
+	nextSweep        time.Time
+	creationKey      string
+	trustProxy       bool
+	rejectOldClients bool
+	warnBelowClient  string
+	blockBelowClient string
+	kdf              chan struct{}
+}
+
+// SetRejectOldClients enables rejecting clients below the critical block_below_peer threshold on join.
+func (l *Lobby) SetRejectOldClients(enabled bool) {
+	l.mu.Lock()
+	l.rejectOldClients = enabled
+	l.mu.Unlock()
+}
+
+// SetBlockBelowClient updates the critical minimum client version threshold from the signed manifest.
+func (l *Lobby) SetBlockBelowClient(ver string) {
+	l.mu.Lock()
+	l.blockBelowClient = strings.TrimSpace(ver)
+	l.mu.Unlock()
+}
+
+func (l *Lobby) isClientBlocked(clientVer string) (string, bool) {
+	l.mu.Lock()
+	enabled := l.rejectOldClients
+	threshold := l.blockBelowClient
+	l.mu.Unlock()
+	if !enabled || threshold == "" {
+		return "", false
+	}
+	if protocol.IsBelowVersion(clientVer, threshold) {
+		return threshold, true
+	}
+	return "", false
 }
 
 // SetWarnBelowClient updates the minimum client version threshold from the server's signed manifest.
@@ -369,6 +399,10 @@ func (l *Lobby) create(w http.ResponseWriter, req *http.Request, source string, 
 		hash:     hash,
 		timeline: &Room{state: timelineState{State: State{Paused: true, Revision: 1}}, updated: now},
 	}
+	if threshold, blocked := l.isClientBlocked(req.Header.Get(clientVersionHeader)); blocked {
+		http.Error(w, fmt.Sprintf("Kaset istemci sürümün kritik eşiğin (%s) altında. Güncellemek için: kaset update", threshold), http.StatusUpgradeRequired)
+		return
+	}
 	credential, code := l.addRoom(entry, source, username, clientID, req.Header.Get(readyGateHeader) == "1", req.Header.Get(clientVersionHeader), now)
 	if code != http.StatusOK {
 		http.Error(w, "oda adı kullanılıyor veya oda sınırına ulaşıldı", code)
@@ -434,6 +468,10 @@ func (l *Lobby) passwordHash(salt, password string) []byte {
 func (l *Lobby) join(w http.ResponseWriter, req *http.Request, r *lobbyRoom, source string, now time.Time) {
 	if !l.allow("join:"+source, 30, time.Minute, now) {
 		rateLimited(w)
+		return
+	}
+	if threshold, blocked := l.isClientBlocked(req.Header.Get(clientVersionHeader)); blocked {
+		http.Error(w, fmt.Sprintf("Kaset istemci sürümün kritik eşiğin (%s) altında. Güncellemek için: kaset update", threshold), http.StatusUpgradeRequired)
 		return
 	}
 	var credential struct {

@@ -117,4 +117,27 @@ func TestReservedSunucuUsernameAndOldClientWarningAndNotify(t *testing.T) {
 		state.Chat[1].Text != "Bakım 5 dakika sonra başlıyor" {
 		t.Fatalf("expected notify system message, got: %+v", state.Chat)
 	}
+
+	// Critical block_below_peer + rejectOldClients=true rejects new old-client joins with 426
+	// without disconnecting existing active members.
+	lobby.SetBlockBelowClient("0.2.2")
+	lobby.SetRejectOldClients(true)
+	res = doReq(http.MethodPost, memberPath+"/join", "", "0.2.0", map[string]string{
+		"username": "eski3", "client_id": "44444444-4444-4444-8444-444444444444",
+	})
+	if res.Code != http.StatusUpgradeRequired {
+		t.Fatalf("expected 426 Upgrade Required for blocked old client, got %d %s", res.Code, res.Body)
+	}
+	// Up-to-date client can still join.
+	res = doReq(http.MethodPost, memberPath+"/join", "", "0.2.2", map[string]string{
+		"username": "yeni1", "client_id": "55555555-5555-4555-8555-555555555555",
+	})
+	if res.Code != http.StatusOK {
+		t.Fatalf("expected 200 for up-to-date client, got %d %s", res.Code, res.Body)
+	}
+	// Existing member session stays active.
+	res = doReq(http.MethodGet, memberPath, admA.Token, "0.2.0", nil)
+	if res.Code != http.StatusOK {
+		t.Fatalf("existing active session should not be dropped, got %d", res.Code)
+	}
 }
